@@ -1,0 +1,650 @@
+import React, { useState, useEffect } from 'react';
+import { initializeApp } from 'firebase/app';
+import { getAuth, signInAnonymously, onAuthStateChanged, signInWithCustomToken } from 'firebase/auth';
+import { getFirestore, doc, setDoc, onSnapshot, updateDoc } from 'firebase/firestore';
+import { Copy, Plus, Users, ArrowLeft, RotateCcw, Check, Gamepad2, Brain, HandMetal, Swords, LogIn, Loader2 } from 'lucide-react';
+
+// ==========================================
+// 1. CONFIGURAÇÃO FIREBASE (Executado apenas uma vez)
+// ==========================================
+const firebaseConfig = JSON.parse(typeof __firebase_config !== 'undefined' ? __firebase_config : '{}');
+const app = initializeApp(firebaseConfig);
+const auth = getAuth(app);
+const db = getFirestore(app);
+const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+
+// ==========================================
+// FUNÇÕES UTILITÁRIAS
+// ==========================================
+const generateCode = () => Math.random().toString(36).substring(2, 6).toUpperCase();
+
+const copyToClipboard = (text, setCopied) => {
+  const textArea = document.createElement("textarea");
+  textArea.value = text;
+  document.body.appendChild(textArea);
+  textArea.select();
+  try {
+    document.execCommand('copy');
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
+  } catch (err) {
+    console.error('Falha ao copiar', err);
+  }
+  document.body.removeChild(textArea);
+};
+
+// ==========================================
+// COMPONENTES DOS JOGOS
+// ==========================================
+
+// --- LOBBY MULTIPLAYER GENÉRICO ---
+function MultiplayerLobby({ gameTitle, collectionName, user, onEnterRoom, onBack }) {
+  const [inputCode, setInputCode] = useState('');
+  const [error, setError] = useState('');
+
+  const handleCreateGame = async () => {
+    if (!user) return;
+    const newCode = generateCode();
+    const gameRef = doc(db, 'artifacts', appId, 'public', 'data', collectionName, newCode);
+    
+    try {
+      // Estado inicial depende do jogo
+      const initialState = collectionName === 'galo_rooms' 
+        ? { board: Array(9).fill(null), turn: 'X', players: { p1: user.uid, p2: null }, winner: null }
+        : { players: { p1: user.uid, p2: null }, choices: { p1: null, p2: null }, scores: { p1: 0, p2: 0 } };
+
+      await setDoc(gameRef, { ...initialState, createdAt: Date.now() });
+      onEnterRoom(newCode);
+    } catch (e) {
+      console.error("Erro ao criar partida:", e);
+      setError("Não foi possível criar a partida.");
+    }
+  };
+
+  const handleJoinGame = (e) => {
+    e.preventDefault();
+    const code = inputCode.trim().toUpperCase();
+    if (code.length > 0) {
+      onEnterRoom(code);
+    }
+  };
+
+  return (
+    <div className="w-full max-w-md bg-slate-900 border border-slate-800 rounded-3xl p-8 shadow-2xl relative">
+      <button onClick={onBack} className="absolute top-6 left-6 text-slate-400 hover:text-white transition-colors">
+        <ArrowLeft className="w-6 h-6" />
+      </button>
+      
+      <div className="mt-8 text-center mb-8">
+        <h2 className="text-2xl font-bold text-white mb-2">{gameTitle}</h2>
+        <p className="text-slate-400">Jogue online com um amigo!</p>
+      </div>
+
+      {error && <div className="bg-red-500/10 border border-red-500/50 text-red-400 px-4 py-3 rounded-xl mb-6 text-sm text-center">{error}</div>}
+
+      <div className="space-y-6">
+        <button onClick={handleCreateGame} className="w-full flex items-center justify-center gap-2 bg-indigo-600 hover:bg-indigo-700 transition-colors py-4 rounded-xl font-semibold text-lg shadow-lg shadow-indigo-600/20 text-white">
+          <Plus className="w-5 h-5" /> Criar Nova Sala
+        </button>
+
+        <div className="relative flex items-center py-2">
+          <div className="flex-grow border-t border-slate-700"></div>
+          <span className="flex-shrink-0 mx-4 text-slate-500 text-sm">OU</span>
+          <div className="flex-grow border-t border-slate-700"></div>
+        </div>
+
+        <form onSubmit={handleJoinGame} className="space-y-3">
+          <label className="block text-sm font-medium text-slate-300">Entrar numa sala existente</label>
+          <div className="flex gap-2">
+            <input
+              type="text"
+              placeholder="CÓDIGO"
+              value={inputCode}
+              onChange={(e) => setInputCode(e.target.value.toUpperCase())}
+              maxLength={4}
+              className="flex-1 bg-slate-800 border border-slate-700 rounded-xl px-4 py-3 text-center text-xl font-bold tracking-widest text-white uppercase focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            />
+            <button type="submit" disabled={inputCode.length === 0} className="bg-slate-700 hover:bg-slate-600 disabled:opacity-50 transition-colors px-6 rounded-xl font-semibold text-white flex items-center justify-center">
+              <LogIn className="w-5 h-5" />
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+// --- JOGO 1: JOGO DO GALO ---
+function GaloGame({ roomCode, user, onBack }) {
+  const [gameData, setGameData] = useState(null);
+  const [error, setError] = useState('');
+  const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    if (!user || !roomCode) return;
+    const gameRef = doc(db, 'artifacts', appId, 'public', 'data', 'galo_rooms', roomCode);
+    const unsubscribe = onSnapshot(gameRef, (docSnap) => {
+      if (docSnap.exists()) {
+        const data = docSnap.data();
+        setGameData(data);
+        // Regista o jogador 2 se a vaga estiver livre e não for o jogador 1
+        if (data.players.p1 !== user.uid && !data.players.p2) {
+          updateDoc(gameRef, { 'players.p2': user.uid }).catch(console.error);
+        }
+      } else {
+        setError('Sala não encontrada!');
+      }
+    });
+    return () => unsubscribe();
+  }, [roomCode, user]);
+
+  const calculateWinner = (squares) => {
+    const lines = [[0,1,2], [3,4,5], [6,7,8], [0,3,6], [1,4,7], [2,5,8], [0,4,8], [2,4,6]];
+    for (let [a,b,c] of lines) {
+      if (squares[a] && squares[a] === squares[b] && squares[a] === squares[c]) return squares[a];
+    }
+    return squares.includes(null) ? null : 'draw';
+  };
+
+  const handleMakeMove = async (index) => {
+    if (!gameData || !user || gameData.winner) return;
+    const isP1 = gameData.players.p1 === user.uid;
+    const isP2 = gameData.players.p2 === user.uid;
+    const mySymbol = isP1 ? 'X' : (isP2 ? 'O' : null);
+
+    if (!mySymbol || gameData.turn !== mySymbol || gameData.board[index] !== null) return;
+
+    const newBoard = [...gameData.board];
+    newBoard[index] = mySymbol;
+    const gameRef = doc(db, 'artifacts', appId, 'public', 'data', 'galo_rooms', roomCode);
+    
+    await updateDoc(gameRef, {
+      board: newBoard,
+      turn: mySymbol === 'X' ? 'O' : 'X',
+      winner: calculateWinner(newBoard)
+    });
+  };
+
+  const handleRestart = async () => {
+    const gameRef = doc(db, 'artifacts', appId, 'public', 'data', 'galo_rooms', roomCode);
+    await updateDoc(gameRef, { board: Array(9).fill(null), turn: 'X', winner: null });
+  };
+
+  if (error) return <div className="text-red-400 text-center p-8 bg-slate-900 rounded-xl">{error}<br/><button onClick={onBack} className="mt-4 text-indigo-400 underline">Voltar</button></div>;
+  if (!gameData) return <Loader2 className="w-10 h-10 animate-spin text-indigo-500" />;
+
+  const isP1 = gameData.players.p1 === user.uid;
+  const isP2 = gameData.players.p2 === user.uid;
+  const isSpectator = !isP1 && !isP2;
+  const mySymbol = isP1 ? 'X' : (isP2 ? 'O' : 'Espectador');
+  const isMyTurn = (isP1 && gameData.turn === 'X') || (isP2 && gameData.turn === 'O');
+
+  return (
+    <div className="w-full max-w-lg flex flex-col items-center">
+      <div className="w-full flex items-center justify-between bg-slate-900 border border-slate-800 rounded-2xl p-4 mb-6">
+        <button onClick={onBack} className="p-2 hover:bg-slate-800 rounded-lg text-slate-400 hover:text-white"><ArrowLeft className="w-5 h-5" /></button>
+        <div className="flex flex-col items-center" onClick={() => copyToClipboard(roomCode, setCopied)}>
+          <span className="text-xs text-slate-500 font-semibold uppercase">Sala</span>
+          <div className="flex items-center gap-2 cursor-pointer text-indigo-400">
+            <span className="font-mono text-xl font-bold">{roomCode}</span>
+            {copied ? <Check className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4" />}
+          </div>
+        </div>
+        <div className="w-9 h-9"></div>
+      </div>
+
+      {!gameData.players.p2 ? (
+        <div className="bg-amber-500/10 border border-amber-500/30 text-amber-200 p-6 rounded-2xl mb-6 text-center w-full">
+          <Users className="w-8 h-8 mb-2 mx-auto text-amber-400 animate-pulse" />
+          <h3 className="font-bold">A aguardar oponente</h3>
+          <p className="text-sm opacity-80">Envie o código <strong>{roomCode}</strong> a um amigo.</p>
+        </div>
+      ) : (
+        <div className="flex w-full justify-between items-center mb-6 bg-slate-900 p-4 rounded-2xl border border-slate-800">
+          <div className={`text-center p-2 rounded-xl ${gameData.turn === 'X' ? 'bg-indigo-500/20' : 'opacity-50'}`}>
+            <div className="text-2xl font-black text-indigo-400">X</div>
+            <div className="text-xs text-white">{isP1 ? 'Você' : 'Adversário'}</div>
+          </div>
+          <div className="text-center">
+            {gameData.winner ? <div className="font-bold text-emerald-400">Fim de Jogo!</div> : <div className={`text-sm px-3 py-1 rounded-full font-bold ${isMyTurn ? 'bg-emerald-500/20 text-emerald-400' : 'bg-slate-800 text-slate-400'}`}>{isMyTurn ? 'A sua vez!' : 'Aguarde...'}</div>}
+          </div>
+          <div className={`text-center p-2 rounded-xl ${gameData.turn === 'O' ? 'bg-rose-500/20' : 'opacity-50'}`}>
+            <div className="text-2xl font-black text-rose-400">O</div>
+            <div className="text-xs text-white">{isP2 ? 'Você' : 'Adversário'}</div>
+          </div>
+        </div>
+      )}
+
+      <div className="w-full aspect-square bg-slate-800 p-3 rounded-3xl grid grid-cols-3 gap-3 shadow-xl relative">
+        {gameData.winner && (
+          <div className="absolute inset-0 bg-slate-950/90 backdrop-blur-sm rounded-3xl flex flex-col items-center justify-center z-10 animate-in zoom-in duration-300">
+            <h2 className="text-3xl font-black text-white mb-2">{gameData.winner === 'draw' ? 'Empate!' : `Vitória do ${gameData.winner}!`}</h2>
+            {!isSpectator && <p className="text-slate-300 mb-6">{gameData.winner === mySymbol ? 'Parabéns! 🎉' : 'Perdeu! 😢'}</p>}
+            {!isSpectator && <button onClick={handleRestart} className="flex items-center gap-2 bg-indigo-600 text-white px-6 py-3 rounded-xl font-bold"><RotateCcw className="w-5 h-5"/> Jogar Novamente</button>}
+          </div>
+        )}
+        {gameData.board.map((cell, idx) => (
+          <button key={idx} disabled={cell || gameData.winner || !isMyTurn || isSpectator || !gameData.players.p2} onClick={() => handleMakeMove(idx)} className={`bg-slate-900 rounded-2xl flex items-center justify-center text-6xl font-black transition-colors ${!cell && isMyTurn ? 'hover:bg-slate-700 cursor-pointer' : ''} ${cell === 'X' ? 'text-indigo-400' : 'text-rose-400'}`}>
+            {cell}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+// --- JOGO 2: PEDRA, PAPEL E TESOURA ---
+function JokenpoGame({ roomCode, user, onBack }) {
+  const [gameData, setGameData] = useState(null);
+  const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    if (!user || !roomCode) return;
+    const gameRef = doc(db, 'artifacts', appId, 'public', 'data', 'jokenpo_rooms', roomCode);
+    const unsubscribe = onSnapshot(gameRef, (docSnap) => {
+      if (docSnap.exists()) {
+        const data = docSnap.data();
+        setGameData(data);
+        if (data.players.p1 !== user.uid && !data.players.p2) {
+          updateDoc(gameRef, { 'players.p2': user.uid }).catch(console.error);
+        }
+      }
+    });
+    return () => unsubscribe();
+  }, [roomCode, user]);
+
+  const handleChoice = async (choice) => {
+    if (!gameData || !gameData.players.p2) return;
+    const isP1 = gameData.players.p1 === user.uid;
+    const myRole = isP1 ? 'p1' : 'p2';
+    
+    // Se já escolheu, não pode mudar
+    if (gameData.choices[myRole]) return;
+
+    const gameRef = doc(db, 'artifacts', appId, 'public', 'data', 'jokenpo_rooms', roomCode);
+    
+    // Atualiza a escolha do jogador localmente na cloud
+    const newChoices = { ...gameData.choices, [myRole]: choice };
+    const updates = { [`choices.${myRole}`]: choice };
+
+    // Se a outra pessoa já jogou, calcula o vencedor desta ronda
+    if (newChoices.p1 && newChoices.p2) {
+      let winner = null;
+      if (newChoices.p1 === newChoices.p2) winner = 'draw';
+      else if (
+        (newChoices.p1 === 'pedra' && newChoices.p2 === 'tesoura') ||
+        (newChoices.p1 === 'papel' && newChoices.p2 === 'pedra') ||
+        (newChoices.p1 === 'tesoura' && newChoices.p2 === 'papel')
+      ) winner = 'p1';
+      else winner = 'p2';
+
+      if (winner === 'p1') updates['scores.p1'] = gameData.scores.p1 + 1;
+      if (winner === 'p2') updates['scores.p2'] = gameData.scores.p2 + 1;
+    }
+
+    await updateDoc(gameRef, updates);
+  };
+
+  const handleNextRound = async () => {
+    const gameRef = doc(db, 'artifacts', appId, 'public', 'data', 'jokenpo_rooms', roomCode);
+    await updateDoc(gameRef, { 'choices.p1': null, 'choices.p2': null });
+  };
+
+  if (!gameData) return <Loader2 className="w-10 h-10 animate-spin text-indigo-500" />;
+
+  const isP1 = gameData.players.p1 === user.uid;
+  const isP2 = gameData.players.p2 === user.uid;
+  const isSpectator = !isP1 && !isP2;
+  const myRole = isP1 ? 'p1' : (isP2 ? 'p2' : null);
+  const oppRole = isP1 ? 'p2' : 'p1';
+  
+  const choicesMap = { pedra: '🪨', papel: '📄', tesoura: '✂️' };
+  const roundFinished = gameData.choices.p1 && gameData.choices.p2;
+
+  let roundResultText = '';
+  if (roundFinished) {
+    if (gameData.choices.p1 === gameData.choices.p2) roundResultText = 'Empate!';
+    else {
+      const p1Wins = (gameData.choices.p1 === 'pedra' && gameData.choices.p2 === 'tesoura') ||
+                     (gameData.choices.p1 === 'papel' && gameData.choices.p2 === 'pedra') ||
+                     (gameData.choices.p1 === 'tesoura' && gameData.choices.p2 === 'papel');
+      if (isSpectator) roundResultText = p1Wins ? 'Jogador 1 Venceu!' : 'Jogador 2 Venceu!';
+      else roundResultText = (isP1 && p1Wins) || (isP2 && !p1Wins) ? 'Ganhou esta ronda! 🎉' : 'Perdeu esta ronda! 😢';
+    }
+  }
+
+  return (
+    <div className="w-full max-w-lg flex flex-col items-center">
+      <div className="w-full flex items-center justify-between bg-slate-900 border border-slate-800 rounded-2xl p-4 mb-6">
+        <button onClick={onBack} className="p-2 hover:bg-slate-800 rounded-lg text-slate-400"><ArrowLeft className="w-5 h-5" /></button>
+        <div className="flex flex-col items-center" onClick={() => copyToClipboard(roomCode, setCopied)}>
+          <span className="text-xs text-slate-500 font-semibold uppercase">Sala (Jokenpô)</span>
+          <div className="flex items-center gap-2 cursor-pointer text-indigo-400">
+            <span className="font-mono text-xl font-bold">{roomCode}</span>
+            {copied ? <Check className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4" />}
+          </div>
+        </div>
+        <div className="w-9 h-9"></div>
+      </div>
+
+      {!gameData.players.p2 ? (
+         <div className="bg-amber-500/10 border border-amber-500/30 text-amber-200 p-6 rounded-2xl text-center w-full">
+         <Users className="w-8 h-8 mb-2 mx-auto text-amber-400 animate-pulse" />
+         <h3 className="font-bold">A aguardar oponente</h3>
+         <p className="text-sm opacity-80">Envie o código <strong>{roomCode}</strong> a um amigo.</p>
+       </div>
+      ) : (
+        <div className="w-full space-y-6">
+          {/* Placar */}
+          <div className="flex justify-around bg-slate-900 p-6 rounded-3xl border border-slate-800 shadow-lg">
+            <div className="text-center">
+              <p className="text-slate-400 text-sm mb-1">{isP1 ? 'Você' : 'Adversário'}</p>
+              <div className="text-4xl font-black text-indigo-400">{gameData.scores.p1}</div>
+            </div>
+            <div className="flex items-center text-slate-600 font-bold text-xl">VS</div>
+            <div className="text-center">
+              <p className="text-slate-400 text-sm mb-1">{isP2 ? 'Você' : 'Adversário'}</p>
+              <div className="text-4xl font-black text-rose-400">{gameData.scores.p2}</div>
+            </div>
+          </div>
+
+          {/* Área de Jogo */}
+          <div className="bg-slate-800 p-8 rounded-3xl shadow-xl flex flex-col items-center min-h-[300px] justify-center relative">
+            
+            {roundFinished ? (
+              <div className="text-center flex flex-col items-center w-full animate-in zoom-in">
+                <h3 className="text-2xl font-bold text-white mb-8">{roundResultText}</h3>
+                <div className="flex justify-center gap-12 w-full mb-8">
+                  <div className="text-center">
+                    <div className="text-6xl mb-2">{choicesMap[gameData.choices[isP1 ? 'p1' : 'p2']]}</div>
+                    <p className="text-slate-400 text-sm">{isSpectator ? 'J1' : 'A sua escolha'}</p>
+                  </div>
+                  <div className="text-center">
+                    <div className="text-6xl mb-2">{choicesMap[gameData.choices[isP1 ? 'p2' : 'p1']]}</div>
+                    <p className="text-slate-400 text-sm">{isSpectator ? 'J2' : 'Adversário'}</p>
+                  </div>
+                </div>
+                {!isSpectator && (
+                  <button onClick={handleNextRound} className="bg-indigo-600 hover:bg-indigo-700 text-white font-bold py-3 px-8 rounded-xl transition-colors">
+                    Próxima Ronda
+                  </button>
+                )}
+              </div>
+            ) : (
+              <>
+                {!isSpectator ? (
+                  <div className="w-full text-center">
+                    <h3 className="text-xl font-bold text-white mb-6">
+                      {gameData.choices[myRole] ? 'A aguardar o adversário...' : 'Faça a sua escolha:'}
+                    </h3>
+                    <div className="flex justify-center gap-4">
+                      {['pedra', 'papel', 'tesoura'].map(choice => (
+                        <button 
+                          key={choice}
+                          onClick={() => handleChoice(choice)}
+                          disabled={!!gameData.choices[myRole]}
+                          className={`text-5xl p-6 bg-slate-900 rounded-2xl border-2 transition-all 
+                            ${gameData.choices[myRole] === choice ? 'border-indigo-500 scale-110 bg-indigo-500/20' : 'border-slate-700 hover:border-slate-500 hover:scale-105'}
+                            ${gameData.choices[myRole] && gameData.choices[myRole] !== choice ? 'opacity-30' : ''}`}
+                        >
+                          {choicesMap[choice]}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="text-slate-400 text-center">A assistir à partida. A aguardar que os jogadores escolham...</div>
+                )}
+              </>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// --- JOGO 3: JOGO DA MEMÓRIA (Single-player Local) ---
+const MEMORY_EMOJIS = ['🍎', '🍌', '🍇', '🍉', '🍓', '🥑', '🥕', '🌽'];
+
+function MemoriaGame({ onBack }) {
+  const [cards, setCards] = useState([]);
+  const [flippedIndices, setFlippedIndices] = useState([]);
+  const [matches, setMatches] = useState(0);
+  const [moves, setMoves] = useState(0);
+  const [isLocked, setIsLocked] = useState(false);
+
+  useEffect(() => {
+    iniciarJogo();
+  }, []);
+
+  const iniciarJogo = () => {
+    const baralho = [...MEMORY_EMOJIS, ...MEMORY_EMOJIS]
+      .sort(() => Math.random() - 0.5)
+      .map((emoji, index) => ({ id: index, emoji, isFlipped: false, isMatched: false }));
+    setCards(baralho);
+    setFlippedIndices([]);
+    setMatches(0);
+    setMoves(0);
+    setIsLocked(false);
+  };
+
+  const handleCardClick = (index) => {
+    if (isLocked || cards[index].isFlipped || cards[index].isMatched) return;
+
+    const newCards = [...cards];
+    newCards[index].isFlipped = true;
+    setCards(newCards);
+
+    const newFlipped = [...flippedIndices, index];
+    setFlippedIndices(newFlipped);
+
+    if (newFlipped.length === 2) {
+      setIsLocked(true);
+      setMoves(m => m + 1);
+      
+      const [idx1, idx2] = newFlipped;
+      if (cards[idx1].emoji === cards[idx2].emoji) {
+        // Encontrou um par
+        setTimeout(() => {
+          setCards(prev => {
+            const upd = [...prev];
+            upd[idx1].isMatched = true;
+            upd[idx2].isMatched = true;
+            return upd;
+          });
+          setMatches(m => m + 1);
+          setFlippedIndices([]);
+          setIsLocked(false);
+        }, 500);
+      } else {
+        // Errou
+        setTimeout(() => {
+          setCards(prev => {
+            const upd = [...prev];
+            upd[idx1].isFlipped = false;
+            upd[idx2].isFlipped = false;
+            return upd;
+          });
+          setFlippedIndices([]);
+          setIsLocked(false);
+        }, 1000);
+      }
+    }
+  };
+
+  const won = matches === MEMORY_EMOJIS.length;
+
+  return (
+    <div className="w-full max-w-md flex flex-col items-center">
+      <div className="w-full flex items-center justify-between bg-slate-900 border border-slate-800 rounded-2xl p-4 mb-6">
+        <button onClick={onBack} className="p-2 hover:bg-slate-800 rounded-lg text-slate-400"><ArrowLeft className="w-5 h-5" /></button>
+        <div className="text-center">
+          <span className="text-xs text-slate-500 font-semibold uppercase block">Tentativas</span>
+          <span className="font-mono text-xl font-bold text-white">{moves}</span>
+        </div>
+        <button onClick={iniciarJogo} className="p-2 hover:bg-slate-800 rounded-lg text-indigo-400"><RotateCcw className="w-5 h-5" /></button>
+      </div>
+
+      <div className="w-full aspect-square bg-slate-800 p-4 rounded-3xl grid grid-cols-4 gap-3 shadow-xl relative">
+        {won && (
+          <div className="absolute inset-0 bg-slate-950/90 backdrop-blur-sm rounded-3xl flex flex-col items-center justify-center z-10 animate-in zoom-in">
+            <div className="text-6xl mb-4">🏆</div>
+            <h2 className="text-3xl font-black text-white mb-2">Parabéns!</h2>
+            <p className="text-slate-300 mb-6">Terminou em {moves} tentativas.</p>
+            <button onClick={iniciarJogo} className="bg-indigo-600 text-white px-6 py-3 rounded-xl font-bold">Jogar Novamente</button>
+          </div>
+        )}
+        
+        {cards.map((card, index) => (
+          <div 
+            key={card.id}
+            onClick={() => handleCardClick(index)}
+            className="relative cursor-pointer w-full h-full perspective-1000"
+          >
+            <div className={`w-full h-full transition-transform duration-500 transform-style-3d ${card.isFlipped || card.isMatched ? 'rotate-y-180' : ''}`}>
+              {/* Parte de Trás (Oculta) */}
+              <div className="absolute inset-0 bg-slate-700 hover:bg-slate-600 rounded-xl flex items-center justify-center backface-hidden shadow-sm border border-slate-600 transition-colors">
+                <Brain className="w-6 h-6 text-slate-500" />
+              </div>
+              {/* Parte da Frente (Emoji) */}
+              <div className="absolute inset-0 bg-slate-900 rounded-xl flex items-center justify-center backface-hidden rotate-y-180 shadow-inner border border-slate-700">
+                <span className="text-4xl">{card.emoji}</span>
+              </div>
+            </div>
+          </div>
+        ))}
+      </div>
+
+      {/* Adicionando estilos inline para o flip 3D porque o Tailwind base não inclui utilities para transform-style-3d */}
+      <style dangerouslySetInnerHTML={{__html: `
+        .perspective-1000 { perspective: 1000px; }
+        .transform-style-3d { transform-style: preserve-3d; }
+        .backface-hidden { backface-visibility: hidden; }
+        .rotate-y-180 { transform: rotateY(180deg); }
+      `}} />
+    </div>
+  );
+}
+
+
+// ==========================================
+// COMPONENTE PRINCIPAL (APP / MENU)
+// ==========================================
+export default function App() {
+  const [user, setUser] = useState(null);
+  const [authLoading, setAuthLoading] = useState(true);
+  
+  // Estado de navegação: 'menu', 'galo_lobby', 'galo_game', 'jokenpo_lobby', 'jokenpo_game', 'memoria_game'
+  const [view, setView] = useState('menu'); 
+  const [activeRoom, setActiveRoom] = useState('');
+
+  // 2. Autenticação (Regra 3)
+  useEffect(() => {
+    const initAuth = async () => {
+      try {
+        if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+          await signInWithCustomToken(auth, __initial_auth_token);
+        } else {
+          await signInAnonymously(auth);
+        }
+      } catch (e) {
+        console.error("Erro na autenticação:", e);
+      }
+    };
+    initAuth();
+    const unsubscribe = onAuthStateChanged(auth, (currentUser) => {
+      setUser(currentUser);
+      setAuthLoading(false);
+    });
+    return () => unsubscribe();
+  }, []);
+
+  if (authLoading) {
+    return (
+      <div className="min-h-screen bg-slate-950 flex flex-col items-center justify-center text-white">
+        <Loader2 className="w-10 h-10 animate-spin text-indigo-500 mb-4" />
+        <p className="text-slate-400">A conectar aos servidores...</p>
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-screen bg-slate-950 text-white flex flex-col items-center py-10 px-4 font-sans">
+      
+      {/* MENU PRINCIPAL */}
+      {view === 'menu' && (
+        <div className="w-full max-w-3xl flex flex-col items-center">
+          <div className="mb-12 text-center">
+            <div className="flex justify-center mb-4">
+              <div className="bg-indigo-500/20 p-4 rounded-3xl border border-indigo-500/30">
+                <Gamepad2 className="w-16 h-16 text-indigo-400" />
+              </div>
+            </div>
+            <h1 className="text-4xl md:text-5xl font-black mb-4 tracking-tight">Salão de Jogos</h1>
+            <p className="text-slate-400 text-lg">Escolha um jogo para começar a diversão!</p>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-6 w-full">
+            
+            {/* Card Galo */}
+            <button onClick={() => setView('galo_lobby')} className="group flex flex-col items-center text-center bg-slate-900 border border-slate-800 p-8 rounded-3xl hover:bg-slate-800 hover:border-indigo-500/50 transition-all cursor-pointer shadow-lg">
+              <Swords className="w-12 h-12 text-indigo-400 mb-4 group-hover:scale-110 transition-transform" />
+              <h3 className="text-xl font-bold text-white mb-2">Jogo do Galo</h3>
+              <p className="text-sm text-slate-400">O clássico Tic-Tac-Toe. Jogue online com amigos.</p>
+              <span className="mt-6 text-xs font-bold bg-indigo-500/20 text-indigo-300 px-3 py-1 rounded-full uppercase tracking-wider">Multiplayer</span>
+            </button>
+
+            {/* Card Jokenpo */}
+            <button onClick={() => setView('jokenpo_lobby')} className="group flex flex-col items-center text-center bg-slate-900 border border-slate-800 p-8 rounded-3xl hover:bg-slate-800 hover:border-rose-500/50 transition-all cursor-pointer shadow-lg">
+              <HandMetal className="w-12 h-12 text-rose-400 mb-4 group-hover:scale-110 transition-transform" />
+              <h3 className="text-xl font-bold text-white mb-2">Pedra, Papel, Tesoura</h3>
+              <p className="text-sm text-slate-400">Desafie amigos e veja quem vence à melhor de várias.</p>
+              <span className="mt-6 text-xs font-bold bg-rose-500/20 text-rose-300 px-3 py-1 rounded-full uppercase tracking-wider">Multiplayer</span>
+            </button>
+
+            {/* Card Memória */}
+            <button onClick={() => setView('memoria_game')} className="group flex flex-col items-center text-center bg-slate-900 border border-slate-800 p-8 rounded-3xl hover:bg-slate-800 hover:border-emerald-500/50 transition-all cursor-pointer shadow-lg">
+              <Brain className="w-12 h-12 text-emerald-400 mb-4 group-hover:scale-110 transition-transform" />
+              <h3 className="text-xl font-bold text-white mb-2">Jogo da Memória</h3>
+              <p className="text-sm text-slate-400">Teste o seu cérebro e encontre todos os pares.</p>
+              <span className="mt-6 text-xs font-bold bg-emerald-500/20 text-emerald-300 px-3 py-1 rounded-full uppercase tracking-wider">Single-Player</span>
+            </button>
+
+          </div>
+        </div>
+      )}
+
+      {/* ROTEAMENTO DOS JOGOS */}
+      
+      {view === 'galo_lobby' && (
+        <MultiplayerLobby 
+          gameTitle="Jogo do Galo" collectionName="galo_rooms" user={user} 
+          onBack={() => setView('menu')}
+          onEnterRoom={(code) => { setActiveRoom(code); setView('galo_game'); }}
+        />
+      )}
+      
+      {view === 'galo_game' && (
+         <GaloGame roomCode={activeRoom} user={user} onBack={() => { setActiveRoom(''); setView('menu'); }} />
+      )}
+
+      {view === 'jokenpo_lobby' && (
+        <MultiplayerLobby 
+          gameTitle="Pedra, Papel, Tesoura" collectionName="jokenpo_rooms" user={user} 
+          onBack={() => setView('menu')}
+          onEnterRoom={(code) => { setActiveRoom(code); setView('jokenpo_game'); }}
+        />
+      )}
+      
+      {view === 'jokenpo_game' && (
+         <JokenpoGame roomCode={activeRoom} user={user} onBack={() => { setActiveRoom(''); setView('menu'); }} />
+      )}
+
+      {view === 'memoria_game' && (
+        <MemoriaGame onBack={() => setView('menu')} />
+      )}
+
+    </div>
+  );
+}
